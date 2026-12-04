@@ -19,6 +19,8 @@ vim.o.number = true
 
 -- Enable mouse mode, can be useful for resizing splits for example!
 vim.o.mouse = 'a'
+-- Trackpad in Ptyxis sends a burst of wheel events per swipe; default ver:3 flies
+vim.o.mousescroll = 'ver:1,hor:2'
 
 -- Don't show the mode, since it's already in the status line
 vim.o.showmode = false
@@ -650,6 +652,7 @@ require('lazy').setup({
       local ensure_installed = vim.tbl_keys(servers or {})
       vim.list_extend(ensure_installed, {
         'stylua', -- Used to format Lua code
+        'tree-sitter-cli', -- Used by nvim-treesitter (main) to build parsers
       })
       require('mason-tool-installer').setup { ensure_installed = ensure_installed }
 
@@ -882,26 +885,53 @@ require('lazy').setup({
   },
   { -- Highlight, edit, and navigate code
     'nvim-treesitter/nvim-treesitter',
+    branch = 'main', -- `master` is frozen and broken on Neovim 0.12
+    lazy = false, -- main does not support lazy-loading
+    dependencies = { 'mason-org/mason.nvim' }, -- load first: puts Mason's `tree-sitter` CLI on PATH
     build = ':TSUpdate',
-    main = 'nvim-treesitter.configs', -- Sets main module to use for opts
     -- [[ Configure Treesitter ]] See `:help nvim-treesitter`
-    opts = {
-      ensure_installed = { 'bash', 'c', 'diff', 'html', 'lua', 'luadoc', 'markdown', 'markdown_inline', 'query', 'vim', 'vimdoc' },
-      -- Autoinstall languages that are not installed
-      auto_install = true,
-      highlight = {
-        enable = true,
-        -- Some languages depend on vim's regex highlighting system (such as Ruby) for indent rules.
-        --  If you are experiencing weird indenting issues, add the language to
-        --  the list of additional_vim_regex_highlighting and disabled languages for indent.
-        additional_vim_regex_highlighting = { 'ruby' },
-      },
-      indent = { enable = true, disable = { 'ruby' } },
-    },
+    config = function()
+      local ts = require 'nvim-treesitter'
+      -- Building parsers needs the `tree-sitter` CLI (>= 0.26.1) and a C compiler on PATH
+      local has_cli = vim.fn.executable 'tree-sitter' == 1
+      if has_cli then
+        -- No-op for parsers that are already installed
+        ts.install { 'bash', 'c', 'cpp', 'diff', 'html', 'lua', 'luadoc', 'markdown', 'markdown_inline', 'query', 'vim', 'vimdoc' }
+      else
+        vim.notify('nvim-treesitter: `tree-sitter` CLI not found, not installing parsers', vim.log.levels.WARN)
+      end
+
+      vim.api.nvim_create_autocmd('FileType', {
+        group = vim.api.nvim_create_augroup('kickstart-treesitter', { clear = true }),
+        callback = function(args)
+          local buf, lang = args.buf, vim.treesitter.language.get_lang(args.match)
+          if not lang then
+            return
+          end
+          local function start()
+            -- No highlights query (parser not installed by this plugin): keep vim's regex highlighting
+            if not vim.api.nvim_buf_is_loaded(buf) or not vim.treesitter.query.get(lang, 'highlights') or not pcall(vim.treesitter.start, buf, lang) then
+              return
+            end
+            if lang == 'ruby' then
+              -- Ruby depends on vim's regex highlighting for indent rules (was additional_vim_regex_highlighting)
+              vim.bo[buf].syntax = 'on'
+            elseif vim.treesitter.query.get(lang, 'indents') then
+              vim.bo[buf].indentexpr = "v:lua.require'nvim-treesitter'.indentexpr()"
+            end
+          end
+          -- Autoinstall languages that are not installed (was auto_install = true)
+          if has_cli and vim.list_contains(ts.get_available(), lang) and not vim.list_contains(ts.get_installed(), lang) then
+            ts.install(lang):await(vim.schedule_wrap(start))
+          else
+            start()
+          end
+        end,
+      })
+    end,
     -- There are additional nvim-treesitter modules that you can use to interact
     -- with nvim-treesitter. You should go explore a few and see what interests you:
     --
-    --    - Incremental selection: Included, see `:help nvim-treesitter-incremental-selection-mod`
     --    - Show your current context: https://github.com/nvim-treesitter/nvim-treesitter-context
     --    - Treesitter + textobjects: https://github.com/nvim-treesitter/nvim-treesitter-textobjects
   },
